@@ -1,0 +1,46 @@
+# Ansible vault / secrets
+*.vault-pass.txt
+vault.yml
+vault-leaf.yml
+*.key
+*.pem
+*.txt
+
+# ACM certificates
+project-certification-public/acm/
+acm/
+
+# Terraform local state & providers
+**/.terraform/
+**/.terraform.lock.hcl
+**/terraform.tfstate
+**/terraform.tfstate.backup
+
+# Private keys
+*.pem
+*.key
+*.crt
+*private_key*
+*unencrypted_rsa_key*
+
+# CloudWatch agent
+amazon-cloudwatch-agent.json*
+
+# Mailpit DB & secrets
+mailpit.db
+mailpit.key
+main.auth
+
+# Local scripts/output
+*.sh
+*.log
+*.retry
+
+# IDE stuff
+.vscode/
+.idea/
+*.swp
+
+# MacOS/Linux OS junk
+.DS_Store
+*.tmp

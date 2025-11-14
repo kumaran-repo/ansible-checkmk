@@ -1,0 +1,8 @@
+collections:
+  - name: checkmk.general
+    version: 6.2.3
+  - name: community.windows
+  - name: community.general
+  - name: ansible.posix
+  - name: ansible.utils
+  - name: ansible.windows

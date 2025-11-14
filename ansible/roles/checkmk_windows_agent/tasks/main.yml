@@ -1,0 +1,133 @@
+---
+# =============================================================================
+# Role: checkmk_windows_agent
+# Purpose:
+#   - Ensure Windows host exists in Checkmk (REST)  ← runs on controller
+#   - Install Windows agent on the Windows host     ← runs on Windows
+#   - Register agent with TLS
+#   - Discovery + activate on controller
+# =============================================================================
+
+# -----------------------------------------------------------------------------
+# 1) Ensure host exists in Checkmk (controller-side)
+# -----------------------------------------------------------------------------
+- name: 1.1 Ensure Windows host exists in Checkmk
+  checkmk.general.host:
+    server_url: "{{ checkmk_server_url }}"              # e.g. http://10.201.4.62
+    site: "{{ checkmk_central_site }}"                  # central
+    automation_user: "{{ checkmk_automation_user }}"    # ansible
+    automation_secret: "{{ checkmk_automation_secret }}"# from vault
+    name: "{{ windows_server_ip }}"                     # use IP to match agent reg
+    folder: "{{ checkmk_folder }}"
+    state: present
+    attributes:
+      alias: "{{ windows_server_name }}"
+      ipaddress: "{{ windows_server_ip }}"
+      tag_agent: "cmk-agent"
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+
+- name: 1.2 Confirm host presence
+  ansible.builtin.debug:
+    msg: "Host {{ windows_server_ip }} ({{ windows_server_name }}) ensured in Checkmk before TLS registration."
+  delegate_to: localhost
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+
+# -----------------------------------------------------------------------------
+# 2) Download & install the Windows agent (target-side)
+# -----------------------------------------------------------------------------
+- name: 2.1 Create temp directory
+  ansible.windows.win_file:
+    path: "C:\\Temp"
+    state: directory
+
+- name: 2.2 Download Checkmk Windows agent installer
+  ansible.windows.win_get_url:
+    url: "{{ checkmk_agent_package_url_win }}"
+    dest: "C:\\Temp\\{{ checkmk_agent_package_name_win }}"
+    force: yes
+
+- name: 2.3 Install Checkmk agent MSI package
+  ansible.windows.win_package:
+    path: "C:\\Temp\\{{ checkmk_agent_package_name_win }}"
+    state: present
+    # optional but good:
+    arguments: "/qn /norestart"
+    # for older collections: use this instead of `wait: yes`
+    wait_for_children: yes
+
+# -----------------------------------------------------------------------------
+# 3) TLS registration on Windows
+# -----------------------------------------------------------------------------
+- name: 3.1 Check agent registration status
+  ansible.windows.win_shell: |
+    & "C:\Program Files (x86)\checkmk\service\cmk-agent-ctl.exe" status
+  register: cmk_agent_status
+  changed_when: false
+  failed_when: false
+
+- name: 3.2 Register Windows agent for TLS (auto-confirm)
+  when: cmk_agent_status.stdout is defined and
+        ('registered' not in (cmk_agent_status.stdout | lower))
+  ansible.windows.win_shell: |
+    & "C:\Program Files (x86)\checkmk\service\cmk-agent-ctl.exe" register `
+      --server {{ checkmk_server_ip }} `
+      --site {{ checkmk_central_site }} `
+      --user {{ checkmk_api_user }} `
+      --hostname {{ windows_server_ip }} `
+      --password '{{ checkmk_admin_password }}' `
+      --trust-cert
+  register: tls_registration_result
+  changed_when: tls_registration_result.rc == 0
+  failed_when: tls_registration_result.rc not in [0, 254]
+
+- name: 3.3 Debug TLS registration result (only when failed)
+  ansible.builtin.debug:
+    var: tls_registration_result
+  when: tls_registration_result is defined and
+        (tls_registration_result.rc is defined and tls_registration_result.rc not in [0, 254])
+
+# -----------------------------------------------------------------------------
+# 4) Trigger Discovery (controller-side)
+# -----------------------------------------------------------------------------
+- name: 4.1 Trigger service discovery
+  checkmk.general.discovery:
+    server_url: "{{ checkmk_server_url }}"              # http://10.201.4.62
+    site: "{{ checkmk_central_site }}"
+    automation_user: "{{ checkmk_automation_user }}"
+    automation_secret: "{{ checkmk_automation_secret }}"
+    host_name: "{{ windows_server_ip }}"
+    state: fix_all
+    do_full_scan: true
+    wait_for_previous: true
+    wait_for_completion: true
+    validate_certs: false
+  delegate_to: localhost
+  run_once: true
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tags: test
+
+# -----------------------------------------------------------------------------
+# 5) Activate changes (controller-side)
+# -----------------------------------------------------------------------------
+- name: 5.1 Activate changes on Checkmk (wait for completion)
+  checkmk.general.activation:
+    server_url: "{{ checkmk_server_url }}"
+    site: "{{ checkmk_central_site }}"
+    automation_user: "{{ checkmk_automation_user }}"
+    automation_secret: "{{ checkmk_automation_secret }}"
+    redirect: true
+    force_foreign_changes: true
+    validate_certs: false
+  delegate_to: localhost
+  run_once: true
+  vars:
+    ansible_connection: local
+    ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  tags: test

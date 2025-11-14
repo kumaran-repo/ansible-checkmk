@@ -1,0 +1,34 @@
+---
+- name: Setup Checkmk Server
+  hosts: checkmk_server
+  become: true
+  vars_files:
+    - group_vars/all.yml 
+  roles:
+    - role: checkmk_install
+
+- name: Setup Linux Hosts
+  hosts: linux_servers
+  become: true
+  vars_files:
+    - group_vars/all.yml
+  roles:
+    - role: checkmk_linux_agent
+
+- name: Setup Windows Hosts
+  hosts: windows_servers
+  vars_files:
+    - group_vars/all.yml
+  vars:
+    # pull from vault-backed group_vars/all.yml
+    ansible_user: "{{ windows_username }}"
+    ansible_password: "{{ windows_password }}"
+
+    # make sure connection is correct even if inventory is minimal
+    ansible_connection: winrm
+    ansible_winrm_transport: ntlm
+    ansible_port: 5985
+    ansible_winrm_scheme: http
+    ansible_winrm_server_cert_validation: ignore
+  roles:
+    - role: checkmk_windows_agent

@@ -1,0 +1,141 @@
+---
+# =============================================================================
+# Role: checkmk_linux_agent
+# Purpose: 
+#   - Ensure host exists in Checkmk
+#   - Install Checkmk Linux agent
+#   - Register agent with central site (non-interactive TLS)
+#   - Trigger discovery and activate changes
+# =============================================================================
+
+
+# -----------------------------------------------------------------------------
+# 1) Ensure the host exists in Checkmk (via API)
+# -----------------------------------------------------------------------------
+# -----------------------------------------------------------------------------
+# 1) Ensure the host exists in Checkmk (via REST API)
+# -----------------------------------------------------------------------------
+- name: 1.1 Ensure host exists in Checkmk
+  checkmk.general.host:
+    server_url: "{{ checkmk_server_url }}"
+    site: "{{ checkmk_central_site }}"
+    automation_user: "{{ checkmk_automation_user }}"
+    automation_secret: "{{ checkmk_automation_secret }}"
+    name: "{{ linux_server_ip }}"       # Use IP to avoid DNS lookup
+    folder: "{{ checkmk_folder }}"
+    state: present
+    attributes:
+      alias: "{{ linux_server_name }}"
+      ipaddress: "{{ linux_server_ip }}"
+      tag_agent: "cmk-agent"
+  run_once: true
+
+- name: 1.2 Confirm host presence
+  ansible.builtin.debug:
+    msg: "Host {{ linux_server_ip }} ensured in Checkmk before TLS registration."
+
+
+# -----------------------------------------------------------------------------
+# 2) Install the Checkmk Linux Agent
+# -----------------------------------------------------------------------------
+- name: 2.1 Ensure apt cache is updated
+  ansible.builtin.apt:
+    update_cache: true
+  become: true
+
+- name: 2.2 Download Checkmk linux agent package
+  ansible.builtin.get_url:
+    url: "{{ checkmk_agent_package_url }}"
+    dest: "/tmp/{{ checkmk_agent_package_name_linux }}"
+    mode: '0644'
+  become: true
+
+- name: 2.3 Install Checkmk agent .deb package
+  ansible.builtin.apt:
+    deb: "/tmp/{{ checkmk_agent_package_name_linux }}"
+  become: true
+
+
+# -----------------------------------------------------------------------------
+# 3) TLS registration (non-interactive, auto-confirm)
+# -----------------------------------------------------------------------------
+- name: 3.1 Ensure python3-pexpect is installed (for expect module)
+  ansible.builtin.apt:
+    name: python3-pexpect
+    state: present
+    update_cache: yes
+  become: true
+
+# 3.2 Check agent registration status
+# Use 'shell' because '|| true' needs a shell context
+- name: 3.2 Check agent registration status
+  ansible.builtin.shell: cmk-agent-ctl status || true
+  become: true
+  register: cmk_agent_status
+  changed_when: false
+  failed_when: false
+
+# 3.3 Register agent for TLS (auto-confirm)
+# Runs only when agent is not registered yet (no 'registered' in status output)
+- name: 3.3 Register agent for TLS (auto-confirm)
+  when: cmk_agent_status.stdout is defined and
+        ('registered' not in cmk_agent_status.stdout | lower)
+  ansible.builtin.expect:
+    command: >
+      cmk-agent-ctl register
+      --server {{ checkmk_server_ip }}
+      --site {{ checkmk_central_site }}
+      --user cmkadmin
+      --hostname {{ linux_server_ip }}
+      --password '{{ checkmk_admin_password }}'
+    responses:
+      'Do you want to establish this connection\?.*': 'Y'
+    echo: yes
+    timeout: 60
+  become: true
+  register: tls_registration_result
+  failed_when: tls_registration_result is defined and
+               (tls_registration_result.rc is defined and tls_registration_result.rc not in [0, 254])
+  changed_when: tls_registration_result is defined and tls_registration_result.rc == 0
+
+- name: 3.4 Debug TLS registration result (only when failed)
+  ansible.builtin.debug:
+    var: tls_registration_result
+  when: tls_registration_result is defined and
+        (tls_registration_result.rc is defined and tls_registration_result.rc not in [0, 254])
+
+# -----------------------------------------------------------------------------
+# 4) Trigger Discovery (controller-side)
+# -----------------------------------------------------------------------------
+- name: 4.1 Trigger service discovery
+  checkmk.general.discovery:
+    server_url: "http://{{ checkmk_server_ip }}"
+    site: "{{ checkmk_central_site }}"
+    automation_user: "{{ checkmk_automation_user }}"
+    automation_secret: "{{ checkmk_automation_secret }}"
+    host_name: "{{ linux_server_ip }}"   
+    state: fix_all                           # or 'fix_all' if you want add/update/remove
+    do_full_scan: true
+    wait_for_previous: true
+    wait_for_completion: true
+    validate_certs: false                # self-signed local CA
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+# -----------------------------------------------------------------------------
+# 5) Activate changes (controller-side)
+# -----------------------------------------------------------------------------
+- name: 5.1 Activate changes on Checkmk (wait for completion)
+  checkmk.general.activation:
+    server_url: "http://{{ checkmk_server_ip }}"
+    site: "{{ checkmk_central_site }}"
+    automation_user: "{{ checkmk_automation_user }}"
+    automation_secret: "{{ checkmk_automation_secret }}"
+    redirect: true                 # wait for activation to finish
+    force_foreign_changes: true    # set true if you need to include foreign changes
+    validate_certs: false          # self-signed site CA
+  delegate_to: localhost
+  run_once: true
+  become: false
+  tags: test

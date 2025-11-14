@@ -1,0 +1,71 @@
+---
+# =============================================================================
+# Role: checkmk_install
+# Purpose: Install Checkmk Server, create site, configure admin & automation user
+# =============================================================================
+
+# 1) Install prerequisites
+- name: Install required packages
+  ansible.builtin.apt:
+    name:
+      - gdebi-core
+      - python3-pexpect
+    state: present
+    update_cache: true
+  become: true
+
+# 2) Download Checkmk package
+- name: Download Checkmk package
+  ansible.builtin.get_url:
+    url: "{{ checkmk_package_url }}"
+    dest: "/tmp/{{ checkmk_package_name }}.deb"
+    mode: '0644'
+  become: true
+
+# 3) Install Checkmk package
+- name: Install Checkmk package
+  ansible.builtin.apt:
+    deb: "/tmp/{{ checkmk_package_name }}.deb"
+  become: true
+
+# 4) Create Checkmk site
+- name: Create Checkmk site
+  ansible.builtin.command:
+    cmd: "omd create {{ checkmk_central_site }}"
+    creates: "/opt/omd/sites/{{ checkmk_central_site }}"
+  become: true
+
+# 5) Set cmkadmin password
+- name: Set cmkadmin password
+  ansible.builtin.expect:
+    command: "su - {{ checkmk_central_site }} -c 'cmk-passwd cmkadmin'"
+    responses:
+      'New password:': "{{ checkmk_admin_password }}"
+      'Re-type new password:': "{{ checkmk_admin_password }}"
+    echo: yes
+  when: checkmk_admin_password is defined
+  become: true
+
+# 6) Start Checkmk site
+- name: Start Checkmk site
+  ansible.builtin.command:
+    cmd: "omd start {{ checkmk_central_site }}"
+  become: true
+
+# 7) Create an automation user for API access
+- name: "Create automation user for Ansible operations"
+  checkmk.general.user:
+    server_url: "http://localhost"
+    site: "{{ checkmk_central_site }}"
+    automation_user: "cmkadmin"
+    automation_secret: "{{ checkmk_admin_password }}"
+    name: "{{ checkmk_automation_user }}"
+    fullname: "Ansible Automation User"
+    auth_type: "automation"
+    password: "{{ checkmk_automation_secret }}"
+    roles:
+      - "admin"
+    state: "present"
+  become: true
+  
+
